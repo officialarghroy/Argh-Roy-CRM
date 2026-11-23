@@ -9,9 +9,11 @@ import {
   HiOutlineHome,
   HiOutlineCalendar,
   HiOutlineClock,
+  HiOutlineLockClosed,
 } from 'react-icons/hi'
 import { cn } from '@/lib/utils'
 import { useAuth } from '@/contexts/AuthContext'
+import { useProjects } from '@/hooks/useProjects'
 import { AppLogo } from '@/components/ui/AppLogo'
 import { Avatar } from '@/components/ui/Avatar'
 import { Button } from '@/components/ui/Button'
@@ -35,9 +37,17 @@ interface SidebarProps {
 }
 
 export function Sidebar({ open, onClose }: SidebarProps) {
-  const { profile, signOut, hasFullAccess, canAccessCalendar } = useAuth()
+  const { profile, signOut, hasFullAccess, canAccessCalendar, isAdmin } = useAuth()
+  const { data: projects = [] } = useProjects()
   const navigate = useNavigate()
   const prefs = { ...DEFAULT_SIDEBAR_PREFS, ...profile?.sidebar_prefs }
+  const blackoidProject = projects.find(
+    (project) => {
+      const projectName = project.name.trim().toLowerCase()
+      const projectSlug = project.slug.trim().toLowerCase()
+      return projectName.startsWith('blackoid') || projectSlug.startsWith('blackoid')
+    }
+  )
 
   const handleSignOut = async () => {
     await signOut()
@@ -71,6 +81,33 @@ export function Sidebar({ open, onClose }: SidebarProps) {
         </div>
 
         <nav className="flex-1 overflow-y-auto px-3 py-4">
+          {blackoidProject && (
+            <NavLink
+              to={`/projects/${blackoidProject.slug}`}
+              onClick={onClose}
+              className={({ isActive }) =>
+                cn(
+                  'mb-3 flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold transition-all duration-150',
+                  isActive
+                    ? 'bg-accent/15 text-accent ring-1 ring-accent/25 shadow-sm shadow-black/40'
+                    : 'bg-white/[0.04] text-foreground hover:bg-white/[0.08]'
+                )
+              }
+            >
+              {blackoidProject.logo_url ? (
+                <img
+                  src={blackoidProject.logo_url}
+                  alt=""
+                  className="h-5 w-5 shrink-0 rounded-md object-cover"
+                />
+              ) : (
+                <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-black text-[11px] font-bold text-white ring-1 ring-white/20">
+                  B
+                </span>
+              )}
+              Blackoid
+            </NavLink>
+          )}
           <div className="space-y-0.5">
             {items.map(({ to, label, icon: Icon }) => (
               <NavLink
@@ -90,6 +127,23 @@ export function Sidebar({ open, onClose }: SidebarProps) {
                 {label}
               </NavLink>
             ))}
+            {isAdmin && (
+              <NavLink
+                to="/biz-data"
+                onClick={onClose}
+                className={({ isActive }) =>
+                  cn(
+                    'flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-all duration-150',
+                    isActive
+                      ? 'bg-white/10 text-foreground ring-1 ring-white/10 shadow-sm shadow-black/40'
+                      : 'text-muted hover:text-foreground hover:bg-white/[0.05]'
+                  )
+                }
+              >
+                <HiOutlineLockClosed className="h-5 w-5 shrink-0" />
+                Biz Data
+              </NavLink>
+            )}
           </div>
         </nav>
 

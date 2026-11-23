@@ -93,6 +93,7 @@ export interface Task {
   created_at: string
   updated_at: string
   project?: Pick<Project, 'id' | 'name' | 'slug'> | null
+  creator?: Pick<Profile, 'id' | 'display_name' | 'email' | 'avatar_url'> | null
 }
 
 export interface DailyChecklistItem {
@@ -203,4 +204,18 @@ export const DEFAULT_SIDEBAR_PREFS: SidebarPrefs = {
   calendar: true,
   history: true,
   sops: true,
+}
+
+export type BizEntryKind = 'note' | 'project'
+export type BizProjectStatus = 'active' | 'on_hold' | 'done'
+
+export interface BizEntry {
+  id: string
+  user_id: string
+  kind: BizEntryKind
+  title: string
+  content: string
+  status: BizProjectStatus | null
+  created_at: string
+  updated_at: string
 }

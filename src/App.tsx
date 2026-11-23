@@ -15,6 +15,7 @@ import { ProjectBoard } from '@/pages/ProjectBoard'
 import { History } from '@/pages/History'
 import { Sops } from '@/pages/Sops'
 import { Settings } from '@/pages/Settings'
+import { BizData } from '@/pages/BizData'
 import { GoogleCallback } from '@/pages/GoogleCallback'
 import { InstallPrompt } from '@/components/InstallPrompt'
 
@@ -49,6 +50,7 @@ export default function App() {
               <Route path="projects/:slug" element={<ProjectBoard />} />
               <Route path="history" element={<RoleRoute fullAccessOnly requireSidebarKey="history"><History /></RoleRoute>} />
               <Route path="sops" element={<RoleRoute fullAccessOnly requireSidebarKey="sops"><Sops /></RoleRoute>} />
+              <Route path="biz-data" element={<BizData />} />
               <Route path="settings" element={<Settings />} />
             </Route>
             <Route path="*" element={<Navigate to="/" replace />} />

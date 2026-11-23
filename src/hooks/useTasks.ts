@@ -3,7 +3,7 @@ import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { logActivity } from '@/lib/activity'
 import { triggerGoogleSync, triggerGoogleSyncAfterCompletion } from '@/lib/googleCalendar'
-import type { Task, TaskStatus } from '@/types/database'
+import type { Profile, Task, TaskStatus } from '@/types/database'
 
 export function useTasks(
   filters?: { projectId?: string; status?: TaskStatus; includeDeleted?: boolean; includeArchived?: boolean },
@@ -27,7 +27,25 @@ export function useTasks(
 
       const { data, error } = await q
       if (error) throw error
-      return data as Task[]
+
+      const tasks = data as Task[]
+      const creatorIds = [...new Set(tasks.map((task) => task.user_id))]
+      if (creatorIds.length === 0) return tasks
+
+      const { data: creators } = await supabase
+        .from('profiles')
+        .select('id, display_name, email, avatar_url')
+        .in('id', creatorIds)
+
+      const creatorsById = new Map(
+        (creators as Pick<Profile, 'id' | 'display_name' | 'email' | 'avatar_url'>[] | null ?? [])
+          .map((creator) => [creator.id, creator])
+      )
+
+      return tasks.map((task) => ({
+        ...task,
+        creator: creatorsById.get(task.user_id) ?? null,
+      }))
     },
     enabled: !!user && (options?.enabled ?? true) && (filters?.projectId === undefined || !!filters.projectId),
   })

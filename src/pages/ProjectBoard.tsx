@@ -30,7 +30,11 @@ import { TASK_STATUS_LABELS, TASK_STATUS_COLORS } from '@/types/database'
 const COLUMNS: TaskStatus[] = ['todo', 'in_progress', 'review', 'done', 'scheduled']
 
 function TaskCardContent({ task }: { task: Task }) {
-  const { profile } = useAuth()
+  const { profile, user } = useAuth()
+  const creator = task.creator ?? (task.user_id === user?.id ? profile : null)
+  const creatorName = task.user_id === user?.id
+    ? 'You'
+    : creator?.display_name ?? creator?.email ?? 'Team member'
   return (
     <>
       <p className="text-sm font-medium text-foreground leading-snug">{task.title}</p>
@@ -40,8 +44,8 @@ function TaskCardContent({ task }: { task: Task }) {
         </a>
       )}
       <div className="flex items-center gap-2 mt-3">
-        <Avatar src={profile?.avatar_url} name={profile?.display_name ?? 'You'} size="sm" />
-        <span className="text-xs text-muted">{profile?.display_name ?? 'You'}</span>
+        <Avatar src={creator?.avatar_url} name={creatorName} size="sm" />
+        <span className="text-xs text-muted">Added by {creatorName}</span>
       </div>
     </>
   )

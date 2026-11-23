@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 SUPABASE="npx supabase@2.105.0"
-PROJECT_REF="cifkxvyuhkvochqnijmw"
+PROJECT_REF="nhwmipwdnmcwbzxudyvz"
 WEBHOOK_URL="https://${PROJECT_REF}.supabase.co/functions/v1/google-webhook"
 
 # Load Client ID from .env

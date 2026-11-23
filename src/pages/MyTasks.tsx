@@ -13,6 +13,7 @@ import { PageShell } from '@/components/layout/PageShell'
 import { usePageLayout } from '@/hooks/usePageLayout'
 import { useTasks } from '@/hooks/useTasks'
 import { useProjects } from '@/hooks/useProjects'
+import { useAuth } from '@/contexts/AuthContext'
 import { Button } from '@/components/ui/Button'
 import { Input } from '@/components/ui/Input'
 import { Badge } from '@/components/ui/Badge'
@@ -26,6 +27,7 @@ import type { Task, TaskStatus } from '@/types/database'
 import { TASK_STATUS_LABELS } from '@/types/database'
 
 function TaskMeta({ task }: { task: Task }) {
+  const { user } = useAuth()
   const overdue = isOverdue(task.scheduled_at, false, task.status)
   const scheduledLabel = task.scheduled_at
     ? format(parseISO(task.scheduled_at), 'MMM d · h:mm a')
@@ -48,6 +50,9 @@ function TaskMeta({ task }: { task: Task }) {
       {task.status !== 'todo' && task.status !== 'done' && (
         <span className="text-[11px] font-medium text-accent/90">{TASK_STATUS_LABELS[task.status]}</span>
       )}
+      <span className="text-[11px] text-muted/80">
+        Added by {task.user_id === user?.id ? 'You' : task.creator?.display_name ?? task.creator?.email ?? 'Team member'}
+      </span>
     </div>
   )
 }
