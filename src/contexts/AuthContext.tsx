@@ -74,24 +74,51 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return
     }
 
-    supabase.auth.getSession().then(({ data: { session: s } }) => {
-      setSession(s)
-      setUser(s?.user ?? null)
-      if (s?.user) fetchProfile(s.user.id).finally(() => setLoading(false))
-      else setLoading(false)
-    })
+    let cancelled = false
+    let lastProfileUserId: string | null = null
 
+    const loadProfile = (userId: string) => {
+      lastProfileUserId = userId
+      fetchProfile(userId)
+        .catch((error) => console.warn('[Auth] Failed to load profile:', error))
+        .finally(() => {
+          if (!cancelled) setLoading(false)
+        })
+    }
+
+    // Safety net: never leave the app stuck on "Loading..." if the network
+    // or a token refresh hangs on a cold PWA start.
+    const fallback = window.setTimeout(() => {
+      if (!cancelled) setLoading(false)
+    }, 8000)
+
+    // IMPORTANT: this callback must stay synchronous and must not await other
+    // Supabase calls. Supabase holds an auth lock while it runs, so awaiting a
+    // query here deadlocks when a stale token is refreshed on app launch
+    // (the "stuck on Loading until reopened" bug). Defer the work instead.
     const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (_event, s) => {
+      (event, s) => {
+        if (cancelled) return
         setSession(s)
         setUser(s?.user ?? null)
-        if (s?.user) await fetchProfile(s.user.id)
-        else setProfile(null)
-        setLoading(false)
+        if (s?.user) {
+          // Token refreshes don't change the profile; skip refetching it.
+          if (event === 'TOKEN_REFRESHED' && lastProfileUserId === s.user.id) return
+          const userId = s.user.id
+          window.setTimeout(() => loadProfile(userId), 0)
+        } else {
+          lastProfileUserId = null
+          setProfile(null)
+          setLoading(false)
+        }
       }
     )
 
-    return () => subscription.unsubscribe()
+    return () => {
+      cancelled = true
+      window.clearTimeout(fallback)
+      subscription.unsubscribe()
+    }
   }, [])
 
   const signIn = async (email: string, password: string) => {

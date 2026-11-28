@@ -228,6 +228,40 @@ async function updateTaskSyncMap(
     .eq('entity_id', entityId)
 }
 
+interface TaskSyncMapRow {
+  entity_id: string
+  google_task_id: string
+  google_task_list_id: string
+  last_pushed_at: string | null
+  last_synced_at: string | null
+}
+
+const PUSH_BUFFER_MS = 2000
+
+/** A CRM task needs pushing if it changed after we last pushed or pulled it. */
+function crmTaskChangedSinceSync(task: CrmTask & { updated_at?: string }, map: TaskSyncMapRow): boolean {
+  if (!task.updated_at) return true
+  const updated = new Date(task.updated_at).getTime()
+  const lastPush = map.last_pushed_at ? new Date(map.last_pushed_at).getTime() : 0
+  const lastSync = map.last_synced_at ? new Date(map.last_synced_at).getTime() : 0
+  return updated > Math.max(lastPush, lastSync) + PUSH_BUFFER_MS
+}
+
+async function deleteGoogleTask(
+  accessToken: string,
+  taskListId: string,
+  googleTaskId: string
+): Promise<{ ok: boolean; error?: string }> {
+  const res = await fetch(
+    `https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks/${googleTaskId}`,
+    { method: 'DELETE', headers: { Authorization: `Bearer ${accessToken}` } }
+  )
+  // Already gone in Google counts as success.
+  if (res.ok || res.status === 404 || res.status === 410) return { ok: true }
+  const text = await res.text().catch(() => '')
+  return { ok: false, error: `${res.status} ${text}`.trim() }
+}
+
 async function syncTasksPush(
   admin: ReturnType<typeof createClient>,
   userId: string,
@@ -236,6 +270,39 @@ async function syncTasksPush(
   errors: string[]
 ) {
   let pushed = 0
+
+  const { data: mapRows } = await admin
+    .from('google_tasks_sync_map')
+    .select('entity_id, google_task_id, google_task_list_id, last_pushed_at, last_synced_at')
+    .eq('user_id', userId)
+  const mapsByEntity = new Map<string, TaskSyncMapRow>(
+    ((mapRows ?? []) as TaskSyncMapRow[]).map((m) => [m.entity_id, m])
+  )
+
+  // 1) Deletions: CRM tasks that were removed → delete in Google, then drop the link
+  //    so the next pull doesn't re-import them and a later restore creates a fresh one.
+  if (mapsByEntity.size > 0) {
+    const { data: deletedTasks } = await admin
+      .from('tasks')
+      .select('id')
+      .eq('user_id', userId)
+      .not('deleted_at', 'is', null)
+      .in('id', [...mapsByEntity.keys()])
+
+    for (const { id } of (deletedTasks ?? []) as { id: string }[]) {
+      const map = mapsByEntity.get(id)!
+      const result = await deleteGoogleTask(accessToken, map.google_task_list_id ?? taskListId, map.google_task_id)
+      if (!result.ok) {
+        errors.push(`Tasks delete: ${result.error}`)
+        continue
+      }
+      await admin.from('google_tasks_sync_map').delete().eq('user_id', userId).eq('entity_id', id)
+      await admin.from('tasks').update({ google_task_id: null, google_task_list_id: null }).eq('id', id)
+      mapsByEntity.delete(id)
+    }
+  }
+
+  // 2) Creates and updates for live tasks.
   const { data: tasks } = await admin
     .from('tasks')
     .select('*')
@@ -243,17 +310,12 @@ async function syncTasksPush(
     .is('deleted_at', null)
     .eq('is_recurring_template', false)
 
-  for (const task of (tasks ?? []) as CrmTask[]) {
-    let googleTaskId: string | null = null
+  for (const task of (tasks ?? []) as (CrmTask & { updated_at?: string })[]) {
+    const existing = mapsByEntity.get(task.id)
+    if (existing && !crmTaskChangedSinceSync(task, existing)) continue
 
-    const { data: existing } = await admin
-      .from('google_tasks_sync_map')
-      .select('google_task_id')
-      .eq('user_id', userId)
-      .eq('entity_id', task.id)
-      .maybeSingle()
-
-    googleTaskId = existing?.google_task_id ?? task.google_task_id ?? null
+    const googleTaskId = existing?.google_task_id ?? null
+    const listId = existing?.google_task_list_id ?? taskListId
 
     const taskBody: Record<string, unknown> = {
       title: task.title,
@@ -264,84 +326,77 @@ async function syncTasksPush(
     if (due) taskBody.due = due
     if (task.status === 'done') {
       taskBody.completed = task.completed_at ?? new Date().toISOString()
+    } else {
+      taskBody.completed = null
     }
 
+    let gTask: GoogleTask | null = null
     if (googleTaskId) {
-      const { data: gTask, error } = await googleApi<GoogleTask>(
-        `https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks/${googleTaskId}`,
+      const res = await googleApi<GoogleTask>(
+        `https://tasks.googleapis.com/tasks/v1/lists/${listId}/tasks/${googleTaskId}`,
         accessToken,
         { method: 'PATCH', body: JSON.stringify(taskBody) }
       )
-      if (error) {
-        errors.push(`Tasks update: ${error}`)
-      } else if (gTask) {
-        if (!existing?.google_task_id) {
-          const now = new Date().toISOString()
-          await admin.from('google_tasks_sync_map').upsert({
-            user_id: userId,
-            entity_id: task.id,
-            google_task_id: gTask.id,
-            google_task_list_id: taskListId,
-            last_synced_at: now,
-            last_pushed_at: now,
-            google_updated_at: gTask.updated ?? now,
-          }, { onConflict: 'user_id,entity_id' })
-        } else {
-          await updateTaskSyncMap(admin, userId, task.id, gTask, true)
-        }
-        await admin.from('tasks').update({
-          google_task_id: gTask.id,
-          google_task_list_id: taskListId,
-        }).eq('id', task.id)
-        pushed++
+      if (res.error) {
+        errors.push(`Tasks update: ${res.error}`)
+        continue
       }
+      gTask = res.data
     } else {
-      const { data: gTask, error } = await googleApi<GoogleTask>(
+      const res = await googleApi<GoogleTask>(
         `https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks`,
         accessToken,
         { method: 'POST', body: JSON.stringify(taskBody) }
       )
-      if (error) {
-        errors.push(`Tasks create: ${error}`)
+      if (res.error) {
+        errors.push(`Tasks create: ${res.error}`)
         continue
       }
-      if (gTask?.id) {
-        const now = new Date().toISOString()
-        await admin.from('google_tasks_sync_map').upsert({
-          user_id: userId,
-          entity_id: task.id,
-          google_task_id: gTask.id,
-          google_task_list_id: taskListId,
-          last_synced_at: now,
-          last_pushed_at: now,
-          google_updated_at: gTask.updated ?? now,
-        }, { onConflict: 'user_id,entity_id' })
-        await admin.from('tasks').update({
-          google_task_id: gTask.id,
-          google_task_list_id: taskListId,
-        }).eq('id', task.id)
-        pushed++
-      }
+      gTask = res.data
     }
-  }
+    if (!gTask?.id) continue
 
-  const { data: maps } = await admin
-    .from('google_tasks_sync_map')
-    .select('entity_id, google_task_id')
-    .eq('user_id', userId)
-
-  for (const map of maps ?? []) {
-    const { data: t } = await admin.from('tasks').select('deleted_at').eq('id', map.entity_id).single()
-    if (t?.deleted_at && map.google_task_id) {
-      await googleApi(
-        `https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks/${map.google_task_id}`,
-        accessToken,
-        { method: 'DELETE' }
-      )
+    // Update the task row first (this bumps tasks.updated_at), then stamp the
+    // sync map, so the task isn't seen as "changed" and re-pushed every time.
+    if (task.google_task_id !== gTask.id || (task as { google_task_list_id?: string }).google_task_list_id !== listId) {
+      await admin.from('tasks').update({
+        google_task_id: gTask.id,
+        google_task_list_id: listId,
+      }).eq('id', task.id)
     }
+    const now = new Date().toISOString()
+    await admin.from('google_tasks_sync_map').upsert({
+      user_id: userId,
+      entity_id: task.id,
+      google_task_id: gTask.id,
+      google_task_list_id: listId,
+      last_synced_at: now,
+      last_pushed_at: now,
+      google_updated_at: gTask.updated ?? now,
+    }, { onConflict: 'user_id,entity_id' })
+    pushed++
   }
 
   return pushed
+}
+
+async function fetchAllGoogleTasks(
+  accessToken: string,
+  taskListId: string,
+  updatedMin: string | null
+): Promise<{ items: GoogleTask[]; error: string | null }> {
+  const items: GoogleTask[] = []
+  let pageToken: string | undefined
+  do {
+    let url = `https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks?showCompleted=true&showDeleted=true&showHidden=true&maxResults=100`
+    if (updatedMin) url += `&updatedMin=${encodeURIComponent(updatedMin)}`
+    if (pageToken) url += `&pageToken=${encodeURIComponent(pageToken)}`
+    const { data, error } = await googleApi<{ items?: GoogleTask[]; nextPageToken?: string }>(url, accessToken)
+    if (error) return { items, error }
+    items.push(...(data?.items ?? []))
+    pageToken = data?.nextPageToken
+  } while (pageToken)
+  return { items, error: null }
 }
 
 async function syncTasksPull(
@@ -353,19 +408,20 @@ async function syncTasksPull(
   options?: { updatedMin?: string | null }
 ) {
   let pulled = 0
-  let url = `https://tasks.googleapis.com/tasks/v1/lists/${taskListId}/tasks?showCompleted=true&showDeleted=true&showHidden=true&maxResults=100`
-  if (options?.updatedMin) {
-    url += `&updatedMin=${encodeURIComponent(options.updatedMin)}`
-  }
+  const updatedMin = options?.updatedMin ?? null
+  const fetchStartedAt = Date.now()
 
-  const { data, error } = await googleApi<{ items?: GoogleTask[] }>(url, accessToken)
+  const { items, error } = await fetchAllGoogleTasks(accessToken, taskListId, updatedMin)
   if (error) {
     errors.push(`Tasks pull: ${error}`)
     return 0
   }
 
-  for (const gTask of data?.items ?? []) {
+  const seenGoogleIds = new Set<string>()
+
+  for (const gTask of items) {
     if (!gTask.id) continue
+    seenGoogleIds.add(gTask.id)
 
     const { data: mapped } = await admin
       .from('google_tasks_sync_map')
@@ -377,7 +433,12 @@ async function syncTasksPull(
 
     if (gTask.deleted === true) {
       if (mapped) {
-        await admin.from('tasks').update({ deleted_at: new Date().toISOString() }).eq('id', mapped.entity_id)
+        await admin.from('tasks')
+          .update({ deleted_at: new Date().toISOString(), google_task_id: null, google_task_list_id: null })
+          .eq('id', mapped.entity_id)
+          .is('deleted_at', null)
+        await admin.from('google_tasks_sync_map').delete().eq('user_id', userId).eq('entity_id', mapped.entity_id)
+        pulled++
       }
       continue
     }
@@ -387,10 +448,12 @@ async function syncTasksPull(
     if (mapped) {
       const { data: crmTask } = await admin
         .from('tasks')
-        .select('updated_at, status')
+        .select('updated_at, status, deleted_at')
         .eq('id', mapped.entity_id)
         .maybeSingle()
 
+      // Deleted in CRM; the push step will remove it from Google.
+      if (crmTask?.deleted_at) continue
       if (!shouldApplyGoogleTaskUpdate(crmTask, gTask, { last_pushed_at: mapped.last_pushed_at })) continue
 
       await admin.from('tasks').update(buildCrmTaskUpdateFromGoogle(gTask)).eq('id', mapped.entity_id)
@@ -417,17 +480,47 @@ async function syncTasksPull(
         continue
       }
       if (newTask) {
+        const now = new Date().toISOString()
         await admin.from('google_tasks_sync_map').insert({
           user_id: userId,
           entity_id: newTask.id,
           google_task_id: gTask.id,
           google_task_list_id: taskListId,
-          google_updated_at: gTask.updated ?? new Date().toISOString(),
+          last_synced_at: now,
+          google_updated_at: gTask.updated ?? now,
         })
         pulled++
       }
     }
   }
+
+  // On a full (non-incremental) pull we see every task in the list, so any linked
+  // task that Google no longer returns was permanently deleted there.
+  if (!updatedMin) {
+    const { data: maps } = await admin
+      .from('google_tasks_sync_map')
+      .select('entity_id, google_task_id, last_pushed_at, last_synced_at')
+      .eq('user_id', userId)
+      .eq('google_task_list_id', taskListId)
+
+    type MapRow = { entity_id: string; google_task_id: string; last_pushed_at: string | null; last_synced_at: string | null }
+    for (const map of (maps ?? []) as MapRow[]) {
+      if (seenGoogleIds.has(map.google_task_id)) continue
+      // Linked after we fetched the list (e.g. pushed from another device) — not a deletion.
+      const linkedAt = Math.max(
+        map.last_pushed_at ? new Date(map.last_pushed_at).getTime() : 0,
+        map.last_synced_at ? new Date(map.last_synced_at).getTime() : 0,
+      )
+      if (linkedAt >= fetchStartedAt - 60_000) continue
+      await admin.from('tasks')
+        .update({ deleted_at: new Date().toISOString(), google_task_id: null, google_task_list_id: null })
+        .eq('id', map.entity_id)
+        .is('deleted_at', null)
+      await admin.from('google_tasks_sync_map').delete().eq('user_id', userId).eq('entity_id', map.entity_id)
+      pulled++
+    }
+  }
+
   return pulled
 }
 
@@ -475,10 +568,16 @@ Deno.serve(async (req) => {
       }
     }
 
+    // Captured before pulling so changes made in Google mid-sync aren't skipped next time.
+    const pullStartedAt = new Date()
+
     if (direction === 'pull' || direction === 'full') {
       calendarPulled = await syncCalendarPull(admin, user.id, accessToken, calendarId, errors)
       if (integration.tasks_sync_enabled !== false) {
-        const updatedMin = incremental ? (integration.last_synced_at ?? null) : null
+        // Small overlap guards against clock skew; re-processing a task is harmless.
+        const updatedMin = incremental && integration.last_synced_at
+          ? new Date(new Date(integration.last_synced_at).getTime() - 2 * 60_000).toISOString()
+          : null
         tasksPulled = await syncTasksPull(
           admin,
           user.id,
@@ -490,9 +589,13 @@ Deno.serve(async (req) => {
       }
     }
 
-    await admin.from('user_integrations').update({
-      last_synced_at: new Date().toISOString(),
-    }).eq('id', integration.id)
+    // last_synced_at is the Google pull cursor: only advance it after a pull,
+    // otherwise a push would make the next incremental pull skip Google changes.
+    if (direction === 'pull' || direction === 'full') {
+      await admin.from('user_integrations').update({
+        last_synced_at: pullStartedAt.toISOString(),
+      }).eq('id', integration.id)
+    }
 
     if (errors.length > 0 && calendarPushed + calendarPulled + tasksPushed + tasksPulled === 0) {
       throw new Error(errors[0])

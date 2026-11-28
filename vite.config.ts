@@ -53,7 +53,8 @@ export default defineConfig({
         navigateFallbackDenylist: [/^\/settings\/google-callback/],
         runtimeCaching: [
           {
-            urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,
+            // Only cache data reads; never auth/token endpoints.
+            urlPattern: /^https:\/\/.*\.supabase\.co\/rest\/.*/i,
             handler: 'NetworkFirst',
             options: {
               cacheName: 'supabase-api',

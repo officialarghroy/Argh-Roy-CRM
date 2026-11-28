@@ -107,7 +107,7 @@ Deno.serve(async (req) => {
     }
 
     await admin.from('user_integrations').update({
-      last_synced_at: new Date().toISOString(),
+      last_synced_at: now.toISOString(),
     }).eq('id', integration.id)
 
     return new Response('OK', { status: 200 })
