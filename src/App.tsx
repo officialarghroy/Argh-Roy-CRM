@@ -17,6 +17,7 @@ import { Sops } from '@/pages/Sops'
 import { Settings } from '@/pages/Settings'
 import { BizData } from '@/pages/BizData'
 import { GoogleCallback } from '@/pages/GoogleCallback'
+import { OAuthConsent } from '@/pages/OAuthConsent'
 import { InstallPrompt } from '@/components/InstallPrompt'
 
 const queryClient = new QueryClient({
@@ -34,6 +35,7 @@ export default function App() {
           <Routes>
             <Route path="/login" element={<Login />} />
             <Route path="/settings/google-callback" element={<GoogleCallback />} />
+            <Route path="/oauth/consent" element={<OAuthConsent />} />
             <Route
               element={
                 <ProtectedRoute>

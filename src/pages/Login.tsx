@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '@/contexts/AuthContext'
 import { isSupabaseConfigured } from '@/lib/supabase'
 import { Button } from '@/components/ui/Button'
@@ -17,6 +17,10 @@ export function Login() {
   const [loading, setLoading] = useState(false)
   const { signIn, signUp } = useAuth()
   const navigate = useNavigate()
+  const [searchParams] = useSearchParams()
+  const nextParam = searchParams.get('next')
+  // Only same-site paths, so the link can't bounce people to another site.
+  const nextPath = nextParam && /^\/(?![/\\])/.test(nextParam) ? nextParam : '/'
 
   if (!isSupabaseConfigured) {
     return (
@@ -49,7 +53,7 @@ export function Login() {
       setSuccess('Account created. Check your email to confirm, then sign in.')
       setIsSignUp(false)
     } else {
-      navigate('/')
+      navigate(nextPath)
     }
   }
 

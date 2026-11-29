@@ -411,3 +411,8 @@ s3_secret_key = "env(S3_SECRET_KEY)"
 # declarative_schema_path = "./database"
 # JSON string passed through to pg-delta SQL formatting.
 # format_options = "{\"keywordCase\":\"upper\",\"indent\":2,\"maxWidth\":80,\"commaStyle\":\"trailing\"}"
+
+# MCP connector for the Gemini app: it checks OAuth tokens itself and must answer
+# unauthenticated discovery with a 401 that points at its OAuth metadata.
+[functions.mcp]
+verify_jwt = false
